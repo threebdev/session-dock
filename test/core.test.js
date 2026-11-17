@@ -166,8 +166,9 @@ test('folderSessions skips transcripts of a different folder with the same encod
   mk('33333333-3333-4333-8333-333333333333', '/w/a_b', 5);
   mk('44444444-4444-4444-8444-444444444444', '/w/a-b', 5); // collides, other folder
   mk('55555555-5555-4555-8555-555555555555', '/w/a_b', 1); // short
+  mk('66666666-6666-4666-8666-666666666666', '/w/old name', 5); // started before the folder was renamed
   const r = await tx.folderSessions(projects, '/w/a_b');
-  assert.deepEqual(r.main.map((s) => s.id), ['33333333-3333-4333-8333-333333333333']);
+  assert.deepEqual(r.main.map((s) => s.id).sort(), ['33333333-3333-4333-8333-333333333333', '66666666-6666-4666-8666-666666666666']);
   assert.deepEqual(r.other.map((s) => s.id), ['55555555-5555-4555-8555-555555555555']);
 });
 
