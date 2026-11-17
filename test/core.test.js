@@ -9,8 +9,8 @@ import * as folders from '../lib/folders.js';
 import * as tx from '../lib/transcripts.js';
 import { AuthStore, hashPin, verifyPin, pinProblem, setPinFile } from '../lib/auth.js';
 import { acceptTrust, gitRepo, isTrusted, trustMenuKey } from '../lib/trust.js';
-import { listActive, listPending, managedWindow } from '../lib/active.js';
-import { cleanName } from '../lib/actions.js';
+import { listActive, listPending, managedWindow, toolCommand } from '../lib/active.js';
+import { cleanName, restartBlocked } from '../lib/actions.js';
 import { CHANGELOG_URL, createChangelog, isNotable, parseChangelog, recentChanges } from '../lib/changelog.js';
 import { compareVersions, versionFromPath } from '../lib/util.js';
 import { claudeEnv, findDesktop, openWindow, parseManagerEnv, pickTerminal, repairBus, TERMINALS } from '../lib/desktop.js';
@@ -613,7 +613,7 @@ test('a session reporting idle with a Bash tool command still running counts as 
   // A Claude with one long-lived child (like an MCP server) and, if asked, a Bash tool shell as well.
   fs.writeFileSync(bin, `#!/bin/bash
 sleep 30 &
-if [ "$1" = command ]; then bash -c 'true /x/shell-snapshots/snapshot-bash-1.sh; sleep 30; true' & fi
+if [ "$1" = command ]; then bash -c "true /x/shell-snapshots/snapshot-bash-1.sh && eval 'sleep 30; echo '\\''a  b'\\''' < /dev/null && pwd -P" & fi
 wait
 `, { mode: 0o755 });
   const check = async (arg, status) => {
@@ -622,16 +622,52 @@ wait
       await new Promise((r) => proc.once('spawn', r));
       await new Promise((r) => setTimeout(r, 150));
       fs.writeFileSync(path.join(sessionsDir, `${proc.pid}.json`), JSON.stringify({ pid: proc.pid, sessionId: 's', cwd: dir, status, kind: 'interactive' }));
-      return listActive({ sessionsDir, windowsDir: path.join(dir, 'none'), claudeBin: bin }).sessions[0].status;
+      return listActive({ sessionsDir, windowsDir: path.join(dir, 'none'), claudeBin: bin }).sessions[0];
     } finally {
       process.kill(-proc.pid);
       fs.rmSync(path.join(sessionsDir, `${proc.pid}.json`));
     }
   };
-  assert.equal(await check(null, 'idle'), 'idle', 'an ordinary child process changes nothing');
-  assert.equal(await check('command', 'idle'), 'busy');
-  assert.equal(await check('command', undefined), 'busy', 'also when Claude reports no status at all');
-  assert.equal(await check('command', 'waiting'), 'waiting', 'a question for you stays a question');
+  const plain = await check(null, 'idle');
+  assert.equal(plain.status, 'idle', 'an ordinary child process changes nothing');
+  assert.deepEqual(plain.commands, []);
+  const idle = await check('command', 'idle');
+  assert.equal(idle.status, 'busy');
+  assert.equal(idle.commandsOnly, true, 'Claude is idle apart from the command');
+  assert.equal(idle.commands.length, 1);
+  assert.equal(idle.commands[0].command, "sleep 30; echo 'a b'", 'the command as typed, quotes restored');
+  assert.ok(idle.commands[0].since > Date.now() - 60_000);
+  assert.equal((await check('command', 'shell')).commandsOnly, true);
+  const silent = await check('command', undefined);
+  assert.equal(silent.status, 'busy', 'also when Claude reports no status at all');
+  assert.equal(silent.commandsOnly, false, 'but then a reply may be in progress too');
+  assert.equal((await check('command', 'busy')).commandsOnly, false);
+  const waiting = await check('command', 'waiting');
+  assert.equal(waiting.status, 'waiting', 'a question for you stays a question');
+  assert.equal(waiting.commandsOnly, false);
+});
+
+test('the command is taken out of the shell line Claude wraps around it', () => {
+  const wrap = (cmd) => ['/bin/bash', '-c', `source /h/.claude/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && eval '${cmd}' < /dev/null && pwd -P >| /tmp/c`];
+  assert.equal(toolCommand(wrap('cd /app && PORT=1 node server.js > log 2>&1')), 'cd /app && PORT=1 node server.js > log 2>&1');
+  assert.equal(toolCommand(wrap("grep -c '\\''x y'\\'' f")), "grep -c 'x y' f");
+  assert.equal(toolCommand(wrap('a\n   b')), 'a b', 'whitespace folded');
+  const newer = ['/bin/bash', '-c', `source /h/.claude/shell-snapshots/snapshot-bash-1.sh && eval 'echo "it'"'"'s"; tr '"'"'\\0'"'"' x' && pwd -P >| /tmp/c`];
+  assert.equal(toolCommand(newer), `echo "it's"; tr '\\0' x`, 'the other way Claude quotes, and no < /dev/null');
+  assert.equal(toolCommand(wrap('x'.repeat(500))).length, 200, 'clipped');
+  assert.equal(toolCommand(['/bin/bash', '-c', 'something else']), null);
+  assert.equal(toolCommand([]), null);
+});
+
+test('a forced restart is allowed only while Claude is idle apart from the commands you were shown', () => {
+  const s = { status: 'busy', commandsOnly: true, commands: [{ pid: 11 }, { pid: 12 }] };
+  assert.match(restartBlocked(s, false, []), /only allowed when it is idle/);
+  assert.equal(restartBlocked(s, true, [11, 12]), null);
+  assert.match(restartBlocked(s, true, [11]), /Another command started/, 'a command you were not shown');
+  assert.match(restartBlocked({ ...s, commandsOnly: false }, true, [11, 12]), /working on something now/);
+  assert.match(restartBlocked({ status: 'waiting', commandsOnly: false, commands: [] }, true, []), /waiting for an answer/);
+  assert.equal(restartBlocked({ status: 'idle', commandsOnly: false, commands: [] }, false, []), null);
+  assert.equal(restartBlocked({ status: 'unknown', commandsOnly: false, commands: [] }, false, []), null, 'unknown is confirmed separately');
 });
 
 test('session files only count under their own process ID, and script-run Claudes are left out', async () => {

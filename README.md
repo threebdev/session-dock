@@ -14,8 +14,8 @@ Claude Code sessions run on a computer, but you don't always sit in front of it.
 
 - **Folders:** browse your folders, create and rename them, and start **New Claude** in any of them.
 - **Resume:** pick a saved conversation from the folder's history, newest first. Short (two messages or fewer) and script-started sessions go in a separate "Other sessions" list.
-- **Running:** see every interactive Claude on the machine: folder, version, idle / working / waiting, Remote Control, window.
-- **Restart:** restart an idle session on the newest Claude Code, for example after an update. It resumes the same conversation **in the same window**. **Restart outdated** does all idle outdated sessions at once.
+- **Running:** see every interactive Claude on the machine: folder, version, idle / working / waiting, Remote Control, window, and any command it is still running.
+- **Restart:** restart an idle session on the newest Claude Code, for example after an update. It resumes the same conversation **in the same window**. **Restart outdated** does all idle outdated sessions at once. If Claude is idle but a command it started is still running (a dev server, say), **Restart anyway** stops that command, and you can ask Claude to start it again afterwards.
 - **What's new:** read what changed in recent Claude Code versions and see which of your sessions don't have those changes yet, so you can decide whether to restart now or let them wait.
 - **Close:** stop a session. The conversation stays saved.
 
@@ -27,7 +27,8 @@ The windows are ordinary terminal windows on your desktop, not hidden background
 - **Same-window restarts.** A small wrapper (`bin/claude-window.sh`) runs Claude in a loop. To restart, Session Dock leaves an instruction for the wrapper and stops Claude; the wrapper then resumes the same conversation on the newest Claude. Sessions started some other way are stopped and reopened in a new window.
 - **Finding sessions.** Claude Code writes `~/.claude/sessions/<pid>.json` for each running session and keeps conversations in `~/.claude/projects/`. Session Dock reads these files. It acts on a process only if the process is still alive and its start time matches, so a reused process ID can't point it at the wrong program. (Very old Claude versions don't record a start time; then the process must at least be a Claude.)
 - **Safety rules, enforced on the server:**
-  - Restart only when Claude is **idle**. A command still running in the background counts as busy, because stopping Claude would stop it too. Session Dock checks for one itself as well as asking Claude.
+  - Restart only when Claude is **idle**. A command still running in the background counts as busy, because stopping Claude would stop it too. Session Dock checks for one itself as well as asking Claude, and shows the command.
+  - **Restart anyway** is offered only when Claude itself is idle and just those commands are running. It stops only the commands you were shown: if another one has started since, it asks again. Restart outdated never forces.
   - Close asks first if Claude is busy.
   - Resume refuses a conversation that is already running.
   - Paths can't leave the folder you allow.
@@ -113,6 +114,7 @@ Session Dock can start programs on your computer, so treat it like SSH access:
   - After 5 wrong PINs, sign-ins lock for 30 s, and each further lockout doubles that, up to 15 min. Restarting doesn't reset this. Devices already signed in keep working.
   - Changing the PIN signs out every other device.
 - **Sign-ins** use a random token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Only a SHA-256 hash of the token is stored.
+- **Running commands** are read from the process list and shown on the Running tab, so anything written into a command, a token for example, is visible to whoever is signed in. They're never saved or logged.
 - **Requests:**
   - Changes must be JSON from the page's own origin.
   - The page uses a strict Content Security Policy with no inline scripts.

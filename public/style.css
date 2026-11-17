@@ -360,6 +360,11 @@ details.other[open] summary .i { transform: rotate(90deg); }
 .retry-row { display: flex; margin-top: 8px; }
 .spinner.tiny { width: 18px; height: 18px; margin: 1px 0 0; border-width: 2px; flex: none; }
 .card-note { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.commands { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.commands li { display: grid; gap: 2px; min-width: 0; }
+.commands code { font-family: var(--mono); font-size: 12.5px; background: var(--surface-3); padding: 6px 8px; border-radius: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.commands span { font-size: 12.5px; color: var(--muted); }
+.commands span:empty { display: none; }
 
 /* ---------- toast ---------- */
 #toast {

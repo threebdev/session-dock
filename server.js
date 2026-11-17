@@ -279,7 +279,10 @@ const api = {
 
   'POST /api/restart': async (req) => {
     const b = await readJson(req);
-    return actions.restart({ pid: Number(b.pid), sessionId: b.sessionId, confirmUnknown: b.confirmUnknown === true, trust: b.trust === true });
+    return actions.restart({
+      pid: Number(b.pid), sessionId: b.sessionId, confirmUnknown: b.confirmUnknown === true, trust: b.trust === true,
+      force: b.force === true, stopping: Array.isArray(b.stopping) ? b.stopping.map(Number).filter(Number.isInteger) : [],
+    });
   },
 
   'POST /api/retry': async (req) => {

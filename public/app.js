@@ -422,8 +422,11 @@ const retryButton = (sessionId, folder) => `<button class="btn primary block" da
 
 /** The result of opening or restarting a session: only says it runs if it does. */
 function startedSheet(r, title, verb, folder) {
-  if (!r.started) return resultSheet({ ok: true, warn: true, title: r.exitCode === undefined ? 'Not started yet' : 'Claude stopped', body: launchedBody(r, verb), actions: retryButton(r.sessionId, folder) });
-  resultSheet({ ok: true, warn: !r.remoteControl, title, body: launchedBody(r, verb), actions: claudeAppButton() });
+  const left = r.commandsLeft
+    ? `<p class="check">${icon('alert')}<span>${plural(r.commandsLeft, 'program')} started by the stopped commands ${r.commandsLeft === 1 ? 'is' : 'are'} still running, a server holding its port, for example. Ask Claude to stop ${r.commandsLeft === 1 ? 'it' : 'them'}, or close ${r.commandsLeft === 1 ? 'it' : 'them'} on the computer.</span></p>`
+    : '';
+  if (!r.started) return resultSheet({ ok: true, warn: true, title: r.exitCode === undefined ? 'Not started yet' : 'Claude stopped', body: launchedBody(r, verb) + left, actions: retryButton(r.sessionId, folder) });
+  resultSheet({ ok: true, warn: !r.remoteControl || !!r.commandsLeft, title, body: launchedBody(r, verb) + left, actions: claudeAppButton() });
 }
 
 /** Asks for the OK Claude needs before it can start in this folder. */
@@ -594,6 +597,11 @@ const STATUS = {
   unknown: ['', 'Status unknown'],
 };
 const WINDOW = { desktop: 'Desktop window', terminal: 'Other terminal', none: 'No window' };
+const statusOf = (s) => (s.status === 'busy' && s.commandsOnly ? ['warn status-busy', 'Command running'] : STATUS[s.status] || STATUS.unknown);
+
+/** The commands Claude's Bash tool is running for a session. They can hold secrets, so they're always escaped and never stored. */
+const commandList = (s) => (s.commands || []).length ? `
+        <ul class="commands">${s.commands.map((c) => `<li><code>${esc(c.command || 'a command (not readable)')}</code><span>${c.since ? `started ${esc(ago(c.since))}` : ''}</span></li>`).join('')}</ul>` : '';
 
 function renderRunning() {
   const v = view();
@@ -623,7 +631,7 @@ function renderRunning() {
         </div>
       </li>`).join('');
   const cards = a.sessions.map((s) => {
-    const [cls, label] = STATUS[s.status] || STATUS.unknown;
+    const [cls, label] = statusOf(s);
     return `
       <li class="card${s.outdated ? ' outdated' : ''}">
         <div class="card-top">
@@ -634,7 +642,7 @@ function renderRunning() {
           <span class="pill ${s.outdated ? 'warn' : ''}">v${esc(s.version || '?')}${s.outdated ? ' · outdated' : ''}</span>
           <span class="pill ${s.remoteControl ? 'accent' : ''}">${s.remoteControl ? 'Remote Control on' : 'No Remote Control'}</span>
           <span class="pill">${WINDOW[s.window] || esc(s.window)}</span>
-        </div>
+        </div>${commandList(s)}
         <div class="card-actions">
           <button class="btn" data-act="restart" data-pid="${s.pid}">${icon('restart')}Restart</button>
           <button class="btn danger-ghost" data-act="close" data-pid="${s.pid}">${icon('x')}Close</button>
@@ -702,13 +710,25 @@ const findPending = (pid) => state.active && (state.active.pending || []).find((
 function sheetRestart(pid) {
   const s = findActive(pid);
   if (!s) return;
+  if (s.status === 'busy' && s.commandsOnly) {
+    const n = s.commands.length;
+    return openSheet(`
+      <h2>Restart ${esc(s.name)} anyway?</h2>
+      <p>Claude is idle, but ${n === 1 ? 'a command it started is' : `${n} commands it started are`} still running:</p>
+      ${commandList(s)}
+      <p class="check">${icon('alert')}<span>${n === 1 ? 'This command stops' : 'These commands stop'}. After the restart you can ask Claude to start ${n === 1 ? 'it' : 'them'} again. That's fine for a dev server, but a migration, test run or deploy stopped halfway may leave things half done.</span></p>
+      <p>Claude resumes the <strong>same conversation</strong> on ${state.active.installedVersion ? `<strong>v${esc(state.active.installedVersion)}</strong>` : 'the installed Claude'}.</p>
+      <div class="sheet-actions"><button class="btn danger block" data-act="restart-force" data-pid="${s.pid}">${icon('restart')}Restart anyway</button>
+      <button class="btn block ghost" data-act="sheet-close">Cancel</button></div>`);
+  }
   if (s.status === 'busy' || s.status === 'waiting') {
     return openSheet(`
       <div class="center"><div class="result-icon warn">${icon('alert')}</div>
       <h2>Not idle right now</h2>
       <p>${s.status === 'busy'
-        ? `<strong>${esc(s.name)}</strong> is working, or a command it started is still running, and restarting would stop it. Try again when it finishes.`
+        ? `<strong>${esc(s.name)}</strong> is working, and restarting would stop it. Try again when it finishes.`
         : `<strong>${esc(s.name)}</strong> is waiting for an answer (for example a permission question). Answer it in the Claude app, or use Close.`}</p></div>
+      ${s.status === 'busy' ? commandList(s) : ''}
       <div class="sheet-actions"><button class="btn block" data-act="sheet-close">OK</button></div>`);
   }
   const where = s.window === 'desktop' ? 'It reopens in the same desktop window.' : 'It reopens in a new window on the desktop.';
@@ -720,14 +740,16 @@ function sheetRestart(pid) {
     <div class="sheet-actions"><button class="btn primary block" data-act="restart-go" data-pid="${s.pid}" data-unknown="${unknown ? '1' : ''}">${icon('restart')}${unknown ? 'Restart anyway' : 'Restart'}</button>
     <button class="btn block ghost" data-act="sheet-close">Cancel</button></div>`);
 }
-async function restartGo(pid, confirmUnknown, trust = false) {
+async function restartGo(pid, confirmUnknown, trust = false, force = false) {
   const s = findActive(pid);
   busySheet('Restarting…', trust ? 'Trusting the folder, then resuming the same conversation.' : 'Stopping Claude and resuming the same conversation.');
   try {
-    const r = await api('POST', 'api/restart', { pid: Number(pid), sessionId: s && s.sessionId, confirmUnknown, trust });
+    // A forced restart names the commands you were shown, so one started since then still blocks it.
+    const stopping = force && s ? (s.commands || []).map((c) => c.pid) : [];
+    const r = await api('POST', 'api/restart', { pid: Number(pid), sessionId: s && s.sessionId, confirmUnknown, trust, force, stopping });
     startedSheet(r, 'Restarted', r.sameWindow ? 'Reopened in the same window' : 'Reopened in a new desktop window', s && s.cwd);
   } catch (e) {
-    if (e.data.needsTrust && s) return trustSheet(s.cwd, 'restart-trust', `data-pid="${s.pid}" data-unknown="${confirmUnknown ? '1' : ''}"`, 'Trust and restart');
+    if (e.data.needsTrust && s) return trustSheet(s.cwd, 'restart-trust', `data-pid="${s.pid}" data-unknown="${confirmUnknown ? '1' : ''}" data-force="${force ? '1' : ''}"`, 'Trust and restart');
     errorSheet(e);
   }
   afterChange();
@@ -746,12 +768,13 @@ function sheetClose(pid) {
   const s = findActive(pid);
   if (!s) return;
   const idle = s.status === 'idle';
-  const why = { busy: 'Claude is working right now. Closing stops it mid-task.',
+  const why = { busy: s.commandsOnly ? `Claude is idle, but closing stops ${s.commands.length === 1 ? 'the command' : 'the commands'} it is running.` : 'Claude is working right now. Closing stops it mid-task.',
     waiting: 'Claude is waiting for an answer. Closing cancels that question.',
     unknown: `This Claude (v${esc(s.version)}) doesn't report whether it is busy.` }[s.status];
   openSheet(`
     <h2>Close ${esc(s.name)}?</h2>
     ${idle ? '' : `<p class="check">${icon('alert')}<span>${why}</span></p>`}
+    ${s.status === 'busy' ? commandList(s) : ''}
     <p>The conversation stays saved. You can resume it later from its folder.${s.window === 'desktop' ? ' Any other programs started from its window stop too.' : ''}</p>
     <div class="sheet-actions"><button class="btn ${idle ? 'primary' : 'danger'} block" data-act="close-go" data-pid="${s.pid}" data-force="${idle ? '' : '1'}">${icon('x')}${idle ? 'Close session' : 'Close anyway'}</button>
     <button class="btn block ghost" data-act="sheet-close">Cancel</button></div>`);
@@ -773,7 +796,8 @@ function sheetRestartOutdated() {
   const old = state.active.sessions.filter((s) => s.outdated);
   const go = old.filter((s) => s.status === 'idle');
   const skip = old.filter((s) => s.status !== 'idle');
-  const reason = (s) => ({ busy: 'working', waiting: 'waiting for an answer', unknown: 'can\'t tell if busy, restart it on its own' })[s.status];
+  const reason = (s) => (s.commandsOnly ? 'a command is running, restart it on its own'
+    : { busy: 'working', waiting: 'waiting for an answer', unknown: 'can\'t tell if busy, restart it on its own' }[s.status]);
   openSheet(`
     <h2>Restart outdated sessions</h2>
     <p>Each idle session resumes the same conversation on <strong>v${esc(state.active.installedVersion)}</strong>.</p>
@@ -923,9 +947,10 @@ async function onClick(e) {
     case 'goto-running': closeSheet(); setTab('running'); break;
     case 'restart': sheetRestart(el.dataset.pid); break;
     case 'restart-go': restartGo(el.dataset.pid, el.dataset.unknown === '1'); break;
+    case 'restart-force': restartGo(el.dataset.pid, false, false, true); break;
     case 'close': sheetClose(el.dataset.pid); break;
     case 'close-go': closeGo(el.dataset.pid, el.dataset.force === '1'); break;
-    case 'restart-trust': restartGo(el.dataset.pid, el.dataset.unknown === '1', true); break;
+    case 'restart-trust': restartGo(el.dataset.pid, el.dataset.unknown === '1', true, el.dataset.force === '1'); break;
     case 'retry-result': retryResult(Number(el.dataset.i), el.dataset.trust === '1'); break;
     case 'retry-session': retrySession({ sessionId: el.dataset.id, folder: el.dataset.path }); break;
     case 'retry-trust': retrySession({ sessionId: el.dataset.id, folder: el.dataset.path, pid: Number(el.dataset.pid) || undefined, trust: true }); break;
