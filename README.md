@@ -53,7 +53,7 @@ No dependencies: plain Node.js, a static page and a shell script.
 ## Install
 
 ```bash
-git clone https://github.com/bbboghara/session-dock.git
+git clone https://github.com/threebdev/session-dock.git
 cd session-dock
 ./install.sh
 ```
