@@ -288,6 +288,14 @@ main.view { padding: 12px 16px calc(var(--tabbar-h) + 24px + env(safe-area-inset
   background: var(--surface-2); outline: none; font-size: 16px;
 }
 .text-input:focus { border-color: var(--accent); }
+.panel .note + .check, .panel .note + .switch-row, .panel .note + .note { margin-top: 12px; }
+#archive-panel .kv { margin-top: 14px; }
+.panel-actions { display: grid; gap: 8px; margin-top: 14px; }
+.never-row { font-size: 14px; color: var(--muted); }
+.never-row small { display: block; font-size: 12px; }
+.switch:disabled { opacity: 0.5; }
+.archive-key { font-size: 17px; line-height: 1.7; background: var(--surface-3); padding: 12px; border-radius: 12px; text-align: center; word-spacing: 4px; user-select: all; overflow-wrap: anywhere; }
+.session .pill .i { width: 13px; height: 13px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 14px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }

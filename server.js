@@ -15,11 +15,24 @@ import * as actions from './lib/actions.js';
 import { installedVersion } from './lib/active.js';
 import { isTrusted } from './lib/trust.js';
 import { createChangelog, recentChanges } from './lib/changelog.js';
+import { createArchiver } from './lib/archive.js';
+import { folderStorage } from './lib/storage.js';
 
 const COOKIE = 'sd_session';
 const auth = new AuthStore(cfg.AUTH_FILE, { firstPinFile: cfg.FIRST_PIN_FILE });
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const changelog = createChangelog({ localFile: cfg.CLAUDE_CHANGELOG, log });
+
+const archiver = createArchiver({
+  projectsDir: cfg.PROJECTS_DIR, dataDir: cfg.ARCHIVE_DATA_DIR, days: cfg.ARCHIVE_DAYS, inUse: actions.inUse, log,
+  storage: cfg.ARCHIVE_DIR ? folderStorage({ dir: cfg.ARCHIVE_DIR, verifyCommand: cfg.ARCHIVE_VERIFY }) : null,
+});
+
+/** Starting an archived chat would begin an empty one under the same id. */
+function checkNotArchived(id) {
+  if (archiver.isBusy(id)) throw new HttpError(409, 'This chat is being archived or restored. Try again in a moment.');
+  if (archiver.isArchived(id)) throw new HttpError(409, 'This chat is archived. Restore it first.', { archived: true });
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -133,7 +146,7 @@ async function historyInside(dir) {
     }
     n += files.length;
   }
-  return n;
+  return n + archiver.all().filter((c) => folders.isInside(dir, c.cwd)).length;
 }
 
 const api = {
@@ -194,6 +207,9 @@ const api = {
     }
     const savedFor = (p) => {
       const e = tx.encodeProjectDir(p);
+      return archiver.inFolder(p).length + savedHere(p, e);
+    };
+    const savedHere = (p, e) => {
       return byEnc.get(e) > 1 ? exact.get(p) || 0 : counts.get(e) || 0;
     };
     return {
@@ -201,9 +217,10 @@ const api = {
       parent: dir === cfg.ROOT ? null : path.dirname(dir),
       crumbs: folders.breadcrumbs(cfg.ROOT, dir),
       here: {
-        saved: counts.has(tx.encodeProjectDir(dir))
+        saved: archiver.inFolder(dir).length + (counts.has(tx.encodeProjectDir(dir))
           ? (await tx.countsByCwd(cfg.PROJECTS_DIR, tx.encodeProjectDir(dir))).get(dir) || 0
-          : 0,
+          : 0),
+        never: archiver.ready ? { on: archiver.isNever(dir), from: archiver.neverFrom(dir) } : null,
         running: running.filter((s) => s.cwd === dir).length,
         trusted,
         cannotTrust: !trusted && dir === cfg.HOME,
@@ -253,8 +270,12 @@ const api = {
     const dir = await folders.resolveDir(cfg.ROOT, ctx.query.get('path'));
     const lists = await tx.folderSessions(cfg.PROJECTS_DIR, dir);
     const live = new Map(actions.active().sessions.map((s) => [s.sessionId, { pid: s.pid, status: s.status }]));
-    const mark = (s) => ({ ...s, running: live.get(s.id) || null });
-    return { path: dir, trusted: isTrusted(cfg.CLAUDE_JSON, dir), main: lists.main.map(mark), other: lists.other.map(mark) };
+    const mark = (s) => {
+      const returnsAt = archiver.returnsAt(s.id, s.lastUsed);
+      // Restoring gives the file a new date, which says nothing about the chat.
+      return { ...s, mtime: returnsAt ? s.lastUsed : s.mtime, running: live.get(s.id) || null, returnsAt };
+    };
+    return { canArchive: archiver.ready, archived: archiver.inFolder(dir), path: dir, trusted: isTrusted(cfg.CLAUDE_JSON, dir), main: lists.main.map(mark), other: lists.other.map(mark) };
   },
 
   'GET /api/recent': async () => {
@@ -263,7 +284,7 @@ const api = {
     return { items: items.map((i) => ({ ...i, running: running.filter((s) => s.cwd === i.path).length })) };
   },
 
-  'GET /api/active': async () => ({ ...actions.overview(), desktop: desktopStatus(), now: Date.now() }),
+  'GET /api/active': async () => ({ ...actions.overview(), desktop: desktopStatus(), archiveWarning: archiver.warning(), now: Date.now() }),
 
   'GET /api/changelog': async () => {
     const { installedVersion: installed, sessions } = actions.active();
@@ -274,6 +295,7 @@ const api = {
   'POST /api/launch': async (req) => {
     const b = await readJson(req);
     const folder = await folders.resolveDir(cfg.ROOT, b.path);
+    if (b.sessionId) checkNotArchived(b.sessionId);
     return actions.launch({ folder, mode: b.mode, sessionId: b.sessionId, name: b.name, trust: b.trust === true });
   },
 
@@ -289,6 +311,7 @@ const api = {
     const b = await readJson(req);
     // The folder is only needed if the session has to be reopened in a new window.
     const folder = typeof b.path === 'string' ? await folders.resolveDir(cfg.ROOT, b.path).catch(() => null) : null;
+    checkNotArchived(b.sessionId);
     return actions.retry({ sessionId: b.sessionId, pid: Number(b.pid) || null, folder, trust: b.trust === true });
   },
 
@@ -298,6 +321,37 @@ const api = {
   },
 
   'POST /api/restart-outdated': async () => actions.restartOutdated(),
+
+  'GET /api/archive': async () => ({ ...(await archiver.status()), chats: archiver.all(), due: archiver.configured ? await archiver.due() : [] }),
+
+  'POST /api/archive/chat': async (req) => ({ ok: true, chat: await archiver.archive(String((await readJson(req)).sessionId)) }),
+
+  'POST /api/archive/restore': async (req) => ({ ok: true, chat: await archiver.restore(String((await readJson(req)).sessionId)) }),
+
+  // The key opens every archive, so seeing it takes the PIN again.
+  'POST /api/archive/key': async (req) => {
+    const r = auth.confirmPin(String((await readJson(req)).pin ?? ''));
+    if (!r.ok) throw new HttpError(r.lockedMs ? 429 : 400, r.lockedMs ? 'Too many wrong PINs. Try again later.' : 'Wrong PIN.');
+    log('archive key shown');
+    return { key: archiver.showKey() };
+  },
+
+  'POST /api/archive/confirm-key': async (req) => {
+    await archiver.confirmKey((await readJson(req)).ending);
+    log('archive key confirmed as saved');
+    return { ok: true };
+  },
+
+  'POST /api/archive/auto': async (req) => {
+    archiver.setAuto((await readJson(req)).on === true);
+    return { ok: true };
+  },
+
+  'POST /api/archive/never': async (req) => {
+    const b = await readJson(req);
+    archiver.setNever(await folders.resolveDir(cfg.ROOT, b.path), b.on === true);
+    return { ok: true };
+  },
 };
 
 const PUBLIC_ROUTES = new Set(['GET /api/health', 'POST /api/login']);
@@ -359,6 +413,11 @@ server.listen(cfg.PORT, cfg.HOST, () => {
   log(`Session Dock listening on http://${address}:${port}`);
   if (auth.pinIsDefault && fs.existsSync(cfg.FIRST_PIN_FILE)) log(`First-run PIN is in ${cfg.FIRST_PIN_FILE}`);
 });
+
+// Due chats are archived, and unused restored ones put back, a few at a time through the day.
+const archiveRun = () => archiver.run().catch((e) => log('archive:', e.message));
+setTimeout(archiveRun, 60_000).unref();
+setInterval(archiveRun, 3600_000).unref();
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {

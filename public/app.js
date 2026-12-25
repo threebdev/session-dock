@@ -19,6 +19,7 @@ const ICONS = {
   activity: '<path d="M21 12h-4l-3 8-4-16-3 8H3"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   alert: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/>',
+  archive: '<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.2"/><path d="M5 9v9a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V9M10 13h4"/>',
   phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>',
   monitor: '<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8.5 21h7M12 17v4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8v.01"/>',
@@ -51,7 +52,7 @@ function ago(ms) {
   if (s < 7 * 86400) return `${Math.round(s / 86400)} days ago`;
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
-const size = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+const size = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 class ApiError extends Error {
@@ -244,6 +245,8 @@ function renderChrome() {
   }
   const banners = [];
   if (!d.ok) banners.push(`<div class="banner danger">${icon('monitor')}<span>${esc(d.reason)}</span></div>`);
+  const aw = state.active && state.active.archiveWarning;
+  if (aw) banners.push(`<div class="banner">${icon('archive')}<span>${esc(aw)}</span></div>`);
   const b = document.getElementById('banners');
   if (b) b.innerHTML = banners.join('');
   for (const t of document.querySelectorAll('.tab')) {
@@ -345,6 +348,8 @@ function renderFolders() {
       ${f.here.trusted ? '' : `<p class="note">${icon('lock')}<span>${f.here.cannotTrust
     ? 'Claude asks about your home folder every time and never saves the answer, so it can\'t start here from Session Dock. Open a folder inside it.'
     : 'Claude hasn\'t worked in this folder before. You\'ll be asked to trust it first.'}</span></p>`}
+      ${f.here.never ? `<label class="switch-row never-row"><span>Never archive chats here${f.here.never.on && f.here.never.from !== f.path ? `<small>Set on ${esc(tilde(f.here.never.from))}</small>` : ''}</span>
+        <input class="switch" type="checkbox" data-act="toggle-never" ${f.here.never.on ? 'checked' : ''} ${f.here.never.on && f.here.never.from !== f.path ? 'disabled' : ''}></label>` : ''}
     </section>
     ${recent}
     <div class="list-tools">
@@ -518,6 +523,7 @@ async function submitNewClaude(form) {
 }
 
 // Resume
+const goesBack = (s) => (s.returnsAt && s.returnsAt > Date.now() ? ` · goes back to the archive in ${plural(Math.max(1, Math.round((s.returnsAt - Date.now()) / 3600e3)), 'hour')} if unused` : '');
 async function sheetResumeList() {
   const f = state.folder;
   openSheet('<div class="progress"><div class="spinner"></div><p>Loading saved sessions…</p></div>');
@@ -529,18 +535,21 @@ async function sheetResumeList() {
   }
   state.sessions = data;
   const item = (s) => `
-    <li><button class="session" data-act="resume-pick" data-id="${esc(s.id)}">
-      <span class="session-title"><span>${esc(s.title)}</span>${s.running ? '<span class="pill ok"><i class="dot"></i>running</span>' : ''}</span>
+    <li><button class="session" data-act="${s.packedSize ? 'restore-pick' : 'resume-pick'}" data-id="${esc(s.id)}">
+      <span class="session-title"><span>${esc(s.title)}</span>${s.running ? '<span class="pill ok"><i class="dot"></i>running</span>' : s.packedSize ? `<span class="pill">${icon('archive')}Archived</span>` : ''}</span>
       ${s.lastPrompt && s.lastPrompt !== s.title ? `<span class="session-prompt">“${esc(s.lastPrompt)}”</span>` : ''}
-      <span class="session-when">${ago(s.mtime)} · ${size(s.size)}${s.automated ? ' · automated' : s.prompts !== null ? ` · ${plural(s.prompts, 'message')}` : ''}</span>
+      <span class="session-when">${ago(s.mtime)} · ${size(s.size)}${s.automated ? ' · automated' : s.prompts !== null ? ` · ${plural(s.prompts, 'message')}` : ''}${goesBack(s)}</span>
     </button></li>`;
   setSheet(`
     <h2>Resume in ${esc(f.crumbs[f.crumbs.length - 1].name)}</h2>
     <p>Pick a conversation. It reopens in a desktop window with Remote Control on.</p>
-    ${data.main.length ? `<ul class="session-list">${data.main.map(item).join('')}</ul>` : '<p class="empty">No regular sessions. Check “Other sessions” below.</p>'}
+    ${data.main.length ? `<ul class="session-list">${data.main.map(item).join('')}</ul>` : `<p class="empty">${data.other.length ? 'No regular sessions. Check “Other sessions” below.' : 'Every chat here is archived.'}</p>`}
     ${data.other.length ? `<details class="other"${data.main.length ? '' : ' open'}>
       <summary>${icon('chevron')}Other sessions (${data.other.length}): short or automated</summary>
       <ul class="session-list">${data.other.map(item).join('')}</ul></details>` : ''}
+    ${data.archived.length ? `<details class="other"${data.main.length ? '' : ' open'}>
+      <summary>${icon('chevron')}Archived (${data.archived.length})</summary>
+      <ul class="session-list">${data.archived.map(item).join('')}</ul></details>` : ''}
     <div class="sheet-actions"><button class="btn block ghost" data-act="sheet-close">Cancel</button></div>`);
 }
 function sheetResumeConfirm(id) {
@@ -557,8 +566,9 @@ function sheetResumeConfirm(id) {
     <h2>Resume this session?</h2>
     <p><strong>${esc(s.title)}</strong></p>
     ${s.lastPrompt ? `<p>Last message: “${esc(s.lastPrompt)}”</p>` : ''}
-    <p>${ago(s.mtime)} · ${size(s.size)}</p>
+    <p>${ago(s.mtime)} · ${size(s.size)}${goesBack(s)}</p>
     <div class="sheet-actions"><button class="btn primary block" data-act="resume-go" data-id="${esc(id)}">${icon('history')}Resume on desktop</button>
+    ${state.sessions.canArchive ? `<button class="btn block" data-act="archive-go" data-id="${esc(id)}">${icon('archive')}Archive now</button>` : ''}
     <button class="btn block ghost" data-act="resume-back">Back</button></div>`);
 }
 async function resumeGo(id, trust = false) {
@@ -570,6 +580,142 @@ async function resumeGo(id, trust = false) {
   } catch (e) {
     if (e.data.needsTrust) return trustSheet(state.folder.path, 'resume-trust', `data-id="${esc(id)}"`, 'Trust and resume');
     errorSheet(e);
+  }
+}
+
+// ---------- archive ----------
+function sheetRestore(id, from) {
+  const s = (from === 'settings' ? state.archive.chats : state.sessions.archived).find((x) => x.id === id);
+  if (!s) return;
+  setSheet(`
+    <h2>Restore this chat?</h2>
+    <p><strong>${esc(s.title)}</strong></p>
+    ${s.lastPrompt ? `<p>Last message: “${esc(s.lastPrompt)}”</p>` : ''}
+    <p>${esc(tilde(s.cwd))} · ${ago(s.mtime)} · ${size(s.size)}</p>
+    <p>If you don't use it within 2 days, it goes back to the archive.</p>
+    <div class="sheet-actions">
+    ${from === 'settings' ? '' : `<button class="btn primary block" data-act="restore-go" data-id="${esc(id)}" data-resume="1">${icon('history')}Restore and resume</button>`}
+    <button class="btn ${from === 'settings' ? 'primary ' : ''}block" data-act="restore-go" data-id="${esc(id)}">${icon('archive')}${from === 'settings' ? 'Restore' : 'Only restore'}</button>
+    <button class="btn block ghost" data-act="${from === 'settings' ? 'archive-chats' : 'resume-back'}">Back</button></div>`);
+}
+async function restoreGo(id, resume) {
+  busySheet('Restoring…', 'Fetching and decrypting the chat. A big one can take a minute.');
+  try {
+    const { chat } = await api('POST', 'api/archive/restore', { sessionId: id });
+    if (resume) return await resumeGo(id);
+    resultSheet({ title: 'Chat restored', body: `<p>It's back in <strong>${esc(tilde(chat.cwd))}</strong>. Use it within 2 days, or it goes back to the archive.</p>` });
+    archiveChanged();
+  } catch (e) {
+    errorSheet(e);
+  }
+}
+async function archiveGo(id) {
+  busySheet('Archiving…', 'Encrypting, saving and checking the chat. A big one can take a few minutes.');
+  try {
+    const { chat } = await api('POST', 'api/archive/chat', { sessionId: id });
+    resultSheet({ title: 'Chat archived', body: `<p><strong>${esc(chat.title)}</strong></p><p>${size(chat.size)} here, now ${size(chat.packedSize)} encrypted. Restore it any time from the Resume list.</p>` });
+    archiveChanged();
+  } catch (e) {
+    errorSheet(e);
+  }
+}
+function archiveChanged() {
+  afterChange();
+  if (state.tab === 'settings') loadArchive();
+}
+async function loadArchive() {
+  try {
+    state.archive = await api('GET', 'api/archive');
+  } catch (e) {
+    state.archive = { error: e.message };
+  }
+  const el = document.getElementById('archive-panel');
+  if (el) el.innerHTML = archivePanel();
+}
+function archivePanel() {
+  const a = state.archive;
+  const head = '<h3>Archive old chats</h3>';
+  if (!a) return `${head}<p class="note">Loading…</p>`;
+  if (a.error) return `${head}<p class="note">${icon('alert')}<span>${esc(a.error)}</span></p>`;
+  const about = `<p class="note">Chats with no new message for ${plural(a.days, 'day')} are encrypted and moved to your archive folder. You can restore them from the Resume list.</p>`;
+  if (!a.configured) return `${head}${about}<p class="note">${icon('info')}<span>To use it, set <span class="mono">SD_ARCHIVE_DIR</span> in <span class="mono">.env</span> on the computer, then run <span class="mono">./install.sh</span>.</span></p>`;
+  const r = a.lastRun;
+  const last = r && (r.error || (r.failed ? r.lastFailure : `${r.archived} archived, ${r.returned} put back`));
+  return `${head}${about}
+    ${a.problem ? `<p class="check">${icon('alert')}<span>${esc(a.problem)}</span></p>` : ''}
+    ${a.keySaved ? `<label class="switch-row"><span>Archive automatically</span><input class="switch" type="checkbox" data-act="toggle-auto" ${a.auto ? 'checked' : ''}></label>`
+    : `<p class="check">${icon('lock')}<span>First save the archive key somewhere other than this computer and the archive folder. If every copy is lost, archived chats can't be opened by anyone.</span></p>`}
+    <dl class="kv">
+      <dt>Folder</dt><dd class="mono">${esc(tilde(a.where))}</dd>
+      <dt>Archived</dt><dd>${a.count ? `${plural(a.count, 'chat')}, ${size(a.size)} stored as ${size(a.packedSize)}` : 'none yet'}</dd>
+      <dt>Due now</dt><dd>${a.due.length ? `${plural(a.due.length, 'chat')}, ${size(a.due.reduce((n, c) => n + c.size, 0))}` : 'none'}</dd>
+      <dt>Free disk space</dt><dd>${size(a.free)}</dd>
+      ${last ? `<dt>Last run</dt><dd>${esc(ago(r.at))}: ${esc(last)}</dd>` : ''}
+      ${a.never.length ? `<dt>Never archived</dt><dd>${a.never.map((f) => esc(tilde(f))).join('<br>')}</dd>` : ''}
+    </dl>
+    <div class="panel-actions">
+      <button class="btn ${a.keySaved ? '' : 'primary '}block" data-act="archive-key">${icon('lock')}${a.keySaved ? 'Show the archive key' : 'Save the archive key'}</button>
+      ${a.count || a.due.length ? `<button class="btn block" data-act="archive-chats">${icon('archive')}${a.due.length ? 'See due and archived chats' : 'See archived chats'}</button>` : ''}
+    </div>`;
+}
+function sheetArchiveChats() {
+  const { chats, due } = state.archive;
+  const item = (c, act) => `
+    <li><${act ? `button class="session" data-act="${act}" data-from="settings" data-id="${esc(c.id)}"` : 'div class="session"'}>
+      <span class="session-title"><span>${esc(c.title)}</span></span>
+      <span class="session-when">${esc(tilde(c.cwd))} · ${ago(c.mtime || c.lastUsed)} · ${size(c.size)}</span>
+    </${act ? 'button' : 'div'}></li>`;
+  openSheet(`
+    ${due.length ? `<h2>Due to be archived</h2><p>${state.archive.auto ? 'These go within the hour.' : 'These would go if automatic archiving was on.'}</p>
+      <ul class="session-list">${due.map((c) => item(c)).join('')}</ul>` : ''}
+    ${chats.length ? `<h2>Archived chats</h2><p>Pick one to restore it.</p><ul class="session-list">${chats.map((c) => item(c, 'restore-pick')).join('')}</ul>` : ''}
+    <div class="sheet-actions"><button class="btn block ghost" data-act="sheet-close">Close</button></div>`);
+}
+function sheetArchiveKey() {
+  openSheet(`
+    <h2>Archive key</h2>
+    <p>This key opens every archived chat. Enter your PIN to see it.</p>
+    <form data-form="archive-key" autocomplete="off">
+      <div class="field"><input class="text-input" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" aria-label="PIN" placeholder="PIN" autofocus required></div>
+      <p class="form-error" data-error></p>
+      <div class="sheet-actions"><button class="btn primary block" type="submit">Show the key</button>
+      <button class="btn block ghost" type="button" data-act="sheet-close">Cancel</button></div>
+    </form>`);
+}
+async function submitArchiveKey(form) {
+  try {
+    const { key } = await api('POST', 'api/archive/key', { pin: form.pin.value });
+    const saved = state.archive.keySaved;
+    setSheet(`
+      <h2>Archive key</h2>
+      <p>Save this in a password manager or on paper. Don't keep it in the archive folder, and don't paste it into a chat.</p>
+      <p class="archive-key mono">${esc(key)}</p>
+      ${saved ? '<div class="sheet-actions"><button class="btn block" data-act="sheet-close">Done</button></div>' : `
+      <form data-form="confirm-key" autocomplete="off">
+        <div class="field"><label for="ending">To check your copy, type its last 8 characters</label><input class="text-input mono" id="ending" name="ending" maxlength="9" autocapitalize="characters" autocomplete="off" spellcheck="false" required></div>
+        <p class="form-error" data-error></p>
+        <div class="sheet-actions"><button class="btn primary block" type="submit">I've saved it</button>
+        <button class="btn block ghost" type="button" data-act="sheet-close">Not now</button></div>
+      </form>`}`);
+  } catch (e) {
+    form.querySelector('[data-error]').textContent = e.message;
+  }
+}
+async function submitConfirmKey(form) {
+  try {
+    await api('POST', 'api/archive/confirm-key', { ending: form.ending.value });
+    resultSheet({ title: 'Archiving is ready', body: '<p>Archive a chat from its folder\'s Resume list, or turn on automatic archiving in Settings.</p>' });
+    loadArchive();
+  } catch (e) {
+    form.querySelector('[data-error]').textContent = e.message;
+  }
+}
+async function toggleArchive(url, body, el) {
+  try {
+    await api('POST', url, body);
+  } catch (e) {
+    el.checked = !el.checked;
+    toast(e.message, 'error');
   }
 }
 
@@ -896,6 +1042,7 @@ function renderSettings() {
         <label class="switch-row"><span>Show hidden folders (starting with “.”)</span>
           <input class="switch" type="checkbox" data-act="toggle-hidden" ${state.showHidden ? 'checked' : ''}></label>
       </section>
+      <section class="panel" id="archive-panel">${archivePanel()}</section>
       <section class="panel">
         <h3>Status</h3>
         <dl class="kv">
@@ -907,6 +1054,7 @@ function renderSettings() {
       </section>
       <button class="btn danger-ghost block" data-act="logout">${icon('logout')}Log out on this device</button>
     </div>`;
+  loadArchive();
 }
 async function submitPin(form) {
   const err = form.querySelector('[data-error]');
@@ -944,6 +1092,11 @@ async function onClick(e) {
     case 'resume-back': sheetResumeList(); break;
     case 'resume-go': resumeGo(el.dataset.id); break;
     case 'resume-trust': resumeGo(el.dataset.id, true); break;
+    case 'restore-pick': sheetRestore(el.dataset.id, el.dataset.from); break;
+    case 'restore-go': restoreGo(el.dataset.id, el.dataset.resume === '1'); break;
+    case 'archive-go': archiveGo(el.dataset.id); break;
+    case 'archive-chats': sheetArchiveChats(); break;
+    case 'archive-key': sheetArchiveKey(); break;
     case 'goto-running': closeSheet(); setTab('running'); break;
     case 'restart': sheetRestart(el.dataset.pid); break;
     case 'restart-go': restartGo(el.dataset.pid, el.dataset.unknown === '1'); break;
@@ -974,13 +1127,15 @@ for (const root of [app, sheetRoot]) {
     const form = e.target.closest('form[data-form]');
     if (!form) return;
     e.preventDefault();
-    ({ login: submitLogin, 'set-pin': submitSetPin, 'new-folder': submitNewFolder, rename: submitRename, 'new-claude': submitNewClaude, pin: submitPin })[form.dataset.form]?.(form);
+    ({ login: submitLogin, 'set-pin': submitSetPin, 'new-folder': submitNewFolder, rename: submitRename, 'new-claude': submitNewClaude, pin: submitPin, 'archive-key': submitArchiveKey, 'confirm-key': submitConfirmKey })[form.dataset.form]?.(form);
   });
 }
 app.addEventListener('input', (e) => {
   if (e.target.matches('[data-filter]')) applyFilter(e.target);
 });
 app.addEventListener('change', (e) => {
+  if (e.target.dataset.act === 'toggle-auto') toggleArchive('api/archive/auto', { on: e.target.checked }, e.target);
+  if (e.target.dataset.act === 'toggle-never') toggleArchive('api/archive/never', { path: state.folder.path, on: e.target.checked }, e.target).then(afterChange);
   if (e.target.dataset.act === 'toggle-hidden') {
     state.showHidden = e.target.checked;
     store.set('sd.hidden', state.showHidden ? '1' : '0');
