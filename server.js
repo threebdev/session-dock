@@ -25,6 +25,7 @@ const changelog = createChangelog({ localFile: cfg.CLAUDE_CHANGELOG, log });
 
 const archiver = createArchiver({
   projectsDir: cfg.PROJECTS_DIR, dataDir: cfg.ARCHIVE_DATA_DIR, days: cfg.ARCHIVE_DAYS, inUse: actions.inUse, log,
+  isAllowed: (p) => folders.isInside(cfg.ROOT, p),
   storage: cfg.ARCHIVE_DIR ? folderStorage({ dir: cfg.ARCHIVE_DIR, verifyCommand: cfg.ARCHIVE_VERIFY }) : null,
 });
 

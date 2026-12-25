@@ -340,3 +340,14 @@ test('the server refuses to start an archived chat, and shows the key only for t
     srv.kill();
   }
 });
+
+test('refuses ids that are not chat ids, and chats outside the allowed folder', async () => {
+  const t = await setup({ isAllowed: (p) => !p.includes('outside') });
+  for (const bad of ['../x', '-rf', '', 'undefined', undefined]) {
+    await assert.rejects(t.a.archive(bad), /Invalid session id/);
+    await assert.rejects(t.a.restore(bad), /Invalid session id/);
+  }
+  const { id } = t.chat(90, { cwd: '/w/outside' });
+  await assert.rejects(t.a.archive(id), /not found/);
+  assert.equal((await t.a.due()).some((c) => c.id === id), false);
+});
